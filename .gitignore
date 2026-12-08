@@ -1,0 +1,32 @@
+# Python & Virtual Environments
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Local LaTeX Toolchain & Build Auxiliaries
+tools/
+paper/*.aux
+paper/*.bbl
+paper/*.blg
+paper/*.log
+paper/*.out
+paper/*.fls
+paper/*.fdb_latexmk
+paper/*.synctex.gz
+paper/main.pdf
+
+# Third-party Reference Papers (copyrighted; do not redistribute)
+references/
+
+# Large Datasets & Model Checkpoints (reproducible via src/download_data.py & src/train_eval.py)
+data/
+results/ckpts/
+results/*.npz
+
+# OS & Editor Junk
+.DS_Store
+Thumbs.db
+*.swp
+.vscode/
+.idea/

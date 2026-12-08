@@ -1,0 +1,242 @@
+\documentclass[journal]{IEEEtran}
+\usepackage{amsmath,amssymb,amsthm,graphicx,booktabs,cite}
+\usepackage[hidelinks]{hyperref}
+\renewcommand{\ttdefault}{cmtt}
+
+% IEEE SPL 4+1 page layout tuning (keeps floats cleanly anchored on Pages 2-4)
+\renewcommand{\topfraction}{0.88}
+\renewcommand{\dbltopfraction}{0.85}
+\renewcommand{\textfraction}{0.10}
+\renewcommand{\floatpagefraction}{0.75}
+\renewcommand{\dblfloatpagefraction}{0.75}
+\setlength{\textfloatsep}{5pt plus 1.5pt minus 1.5pt}
+\setlength{\dbltextfloatsep}{5pt plus 1.5pt minus 1.5pt}
+\setlength{\floatsep}{4pt plus 1pt minus 1pt}
+\setlength{\dblfloatsep}{4pt plus 1pt minus 1pt}
+\setlength{\abovecaptionskip}{2.5pt}
+\setlength{\belowcaptionskip}{1pt}
+
+\newtheorem{lemma}{Lemma}
+\graphicspath{{../figures/}}
+
+\title{ZP-APZNet: Stability-Guaranteed Zero-Phase Adaptive Pole-Zero Differentiable IIR Networks for Lightweight ECG Denoising}
+
+\author{Qingyuan~Li%
+\thanks{Q.~Li is with Glasgow College, University of Electronic Science and Technology of China (UESTC), Chengdu 611731, China (e-mail: 2024190502011@std.uestc.edu.cn). Reproducible PyTorch code and evaluation scripts are archived in the project repository.}}
+
+\markboth{IEEE Signal Processing Letters (Manuscript Draft)}%
+{Li: ZP-APZNet: Stability-Guaranteed Zero-Phase Adaptive Pole-Zero Differentiable IIR Networks for ECG Denoising}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Ambulatory electrocardiogram (ECG) recordings suffer from non-stationary baseline wander (BW), muscle artifacts (MA), and electrode motion (EM). Fixed infinite impulse response (IIR) filters fail under overlapping artifacts, while deep convolutional and diffusion denoisers require $10^5$--$10^6$ parameters and lack spectral transparency. Existing differentiable IIR filters are causal, introducing phase lag that distorts diagnostic QRS and ST-T waves. We propose \textbf{ZP-APZNet}, a 25.2k-parameter stability-guaranteed zero-phase adaptive pole-zero differentiable IIR network. First, we derive a \emph{radius-contracted Schur-Cohn bijection} (Lemma~1) mapping unconstrained neural outputs onto all real and complex-conjugate pole pairs strictly inside $|p_k|<\rho_{\max}<1$, guaranteeing BIBO stability. Second, we formulate $O(N\log N)$ differentiable zero-phase biquads on $C^0$-continuous symmetric-periodic frames ($\angle H_{\mathrm{zp}}\equiv 0$; $8.84\times 10^{-6}$ median equivalence to \texttt{sosfiltfilt}). Third, we couple an adaptive zero-phase biquad cascade, an 8-band zero-phase filterbank, and dilated multi-scale gating with Stage-1 auxiliary supervision. On zero-leakage QTDB+NSTDB benchmarks (14{,}608 test beats), ZP-APZNet achieves the lowest BW distortion (SSD~$7.473$, PRD~$33.88\%$, $\Delta\mathrm{SNR}=16.01$\,dB), surpassing matched causal/CNN ablations, $4.7\times$ larger DeepFilter, and $16.6\times$ larger 1D U-Net at 3.6\,ms GPU / 12.4\,ms CPU per 20\,s strip.
+\end{abstract}
+
+\begin{IEEEkeywords}
+Differentiable IIR filter, zero-phase filtering, Schur-Cohn stability, pole-zero parameterization, ECG denoising.
+\end{IEEEkeywords}
+
+% =====================================================================
+\section{Introduction}
+\label{sec:intro}
+\IEEEPARstart{A}{mbulatory} electrocardiogram (ECG) monitoring is vital for detecting arrhythmias and myocardial ischemia, yet wearable recordings suffer severe non-stationary baseline wander (BW, $<1\,$Hz), muscle artifacts (MA, $20$--$150\,$Hz), and electrode motion (EM, $1$--$30\,$Hz)~\cite{moody1984nstdb,romero2021deepfilter}. Classical digital signal processing (DSP) relies on fixed forward-backward FIR/IIR filters for zero phase~\cite{gustafsson1996filtfilt,oppenheim2010dtsp}, which either leak strong BW and in-band EM or distort diagnostic QRS/ST-T waves.
+
+Deep denoisers---including FCN-DAE~\cite{chiang2019fcndae}, DRNN~\cite{antczak2018drnn}, DeepFilter~\cite{romero2021deepfilter}, score-based diffusion (DeScoD-ECG)~\cite{li2023descod}, and Transformer U-Nets~\cite{wang2025tftransunet}---improve fidelity over fixed filters, yet require $0.08\text{M}$--$1.22\text{M}$ parameters (and up to $500$ iterative forward passes for 10-shot diffusion~\cite{li2023descod}), hindering edge deployment and obscuring spectral behavior.
+
+Meanwhile, differentiable DSP (DDSP)~\cite{engel2020ddsp,hayes2024ddspreview} and differentiable IIR biquads~\cite{kuznetsov2020diffiir,nercessian2021biquads,lee2022diffreverb,diaz2023modal,masuyama2024niirf,huhtala2024klann} offer compact, interpretable modeling almost exclusively in audio. Applying causal differentiable IIR filters to ECG denoising exposes three unresolved gaps: (i)~causal nonlinear phase lag shifts QRS fiducial points and distorts ST segments; (ii)~conjugate-only polar pole maps~\cite{nercessian2021biquads} exclude distinct real poles needed for smooth BW roll-off, while naive reflection-coefficient shrinkage leaks real poles near $|z|=1$; and (iii)~unlike audio effects conditioned on known user knobs~\cite{nercessian2021biquads}, ECG denoisers must blindly infer unknown, time-varying noise regimes directly from the noisy waveform.
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.76\textwidth]{fig1_architecture.pdf}
+\caption{Architecture of \textbf{ZP-APZNet} (25.2k parameters). A spectral-temporal hyper-controller blindly infers the noise regime from $x[n]$ and outputs radius-contracted Schur-Cohn parameters (Lemma~\ref{lem:sc}) for a primary adaptive zero-phase biquad cascade (Stage~1) and an 8-band zero-phase filterbank (Stage~2), fused by dilated multi-scale DW-GLU subband gating (Stage~3).}
+\label{fig:arch}
+\end{figure*}
+
+To bridge these gaps, we propose \textbf{ZP-APZNet} with three contributions:
+\begin{enumerate}
+\item \textbf{Radius-Contracted Schur-Cohn Stability (Lemma~\ref{lem:sc}):} A smooth bijection enforcing $|p_k|<\rho_{\max}<1$ strictly for \emph{both} real and complex-conjugate poles, eliminating real-pole leakage.
+\item \textbf{Zero-Phase Differentiable IIR:} \texttt{ZP-DiffBiquad} executes $O(N\log N)$ GPU-parallel forward-backward filtering on $C^0$-continuous symmetric-periodic frames with $\angle H_{\mathrm{zp}}\equiv 0$ and $8.84\times 10^{-6}$ median equivalence to \texttt{sosfiltfilt}.
+\item \textbf{Adaptive Zero-Phase Subband Network:} A 25.2k-parameter network coupling a Stage-1 cascade (auxiliary-supervised), an 8-band filterbank, and dilated multi-scale gating, validated on zero-leakage QTDB+NSTDB benchmarks.
+\end{enumerate}
+
+% =====================================================================
+\section{Methodology}
+\label{sec:method}
+
+\subsection{Radius-Contracted Schur-Cohn Parameterization}
+Consider a cascade of $K$ real-coefficient second-order sections (biquads),
+\begin{equation}
+H_k(z) = \frac{1 + b_{k,1} z^{-1} + b_{k,2} z^{-2}}{1 + a_{k,1} z^{-1} + a_{k,2} z^{-2}}, \quad k=1,\dots,K.
+\label{eq:biquad}
+\end{equation}
+By the Jury test~\cite{oppenheim2010dtsp}, all poles satisfy $|p|<1$ iff $|a_{k,2}|<1$ and $|a_{k,1}|<1+a_{k,2}$. Naively shrinking reflection coefficients via $\kappa_{k,1}=\rho\tanh u_{k,1}$, $\kappa_{k,2}=\rho^2\tanh u_{k,2}$ with $a_{k,1}=\kappa_{k,1}(1+\kappa_{k,2})$ fails to bound real pole radii by $\rho$: as $\kappa_{k,2}\to -\rho^2$ and $|\kappa_{k,1}|\to\rho$, one real root leaks to $1-(1-\rho)^2$ ($0.99978$ at $\rho=0.985$), causing long ringing transients. We fix this by exact $z$-plane radial contraction:
+
+\begin{lemma}[Radius-Contracted Schur-Cohn Bijection]
+\label{lem:sc}
+Fix $\rho_{\max}\in(0,1)$. For any unconstrained $(u_{k,1},u_{k,2})\in\mathbb{R}^2$, define
+\begin{align}
+\tilde{a}_{k,2} &= \tanh(u_{k,2}), & \tilde{a}_{k,1} &= \tanh(u_{k,1})\bigl(1 + \tilde{a}_{k,2}\bigr), \label{eq:sc1}\\
+a_{k,1} &= \rho_{\max}\,\tilde{a}_{k,1}, & a_{k,2} &= \rho_{\max}^2\,\tilde{a}_{k,2}. \label{eq:sc2}
+\end{align}
+Then \eqref{eq:sc1}--\eqref{eq:sc2} is a smooth bijection from $\mathbb{R}^2$ onto all real-coefficient quadratics $A_k(z)=1+a_{k,1}z^{-1}+a_{k,2}z^{-2}$ whose roots (complex-conjugate or distinct real) satisfy $\max(|p_{k,1}|,|p_{k,2}|) < \rho_{\max}$.
+\end{lemma}
+
+\begin{IEEEproof}
+Since $|\tanh(\cdot)|<1$, $|\tilde{a}_{k,2}|<1$ and $|\tilde{a}_{k,1}|<1+\tilde{a}_{k,2}$, mapping $\mathbb{R}^2$ bijectively onto all real quadratics $z^2+\tilde{a}_{k,1}z+\tilde{a}_{k,2}$ with roots $|\tilde{p}|<1$. Substituting $w = z/\rho_{\max}$ yields $z^2 + a_{k,1}z + a_{k,2} = \rho_{\max}^2(w^2 + \tilde{a}_{k,1}w + \tilde{a}_{k,2})$, so every root obeys $p = \rho_{\max}\tilde{p}$ and $|p| < \rho_{\max}$.
+\end{IEEEproof}
+
+For zero-phase filtering, $|H_k(e^{j\omega})|^2$ is invariant (up to gain) under reflecting zeros across the unit circle ($q\mapsto 1/q^*$). Setting $b_{k,2}=s_b\tanh(v_{k,2})$ and $b_{k,1}=s_b\tanh(v_{k,1})(1+\tanh(v_{k,2}))$ ($s_b=1.02$) bounds gradients while reaching exact unit-circle notch zeros ($z=\pm 1, e^{\pm j\omega_0}$). Across $20{,}000$ extreme random biquads ($u,v\sim\mathcal{N}(0,10^2)$, $\rho_{\max}=0.98$), Lemma~\ref{lem:sc} verified $\max|p|=0.980000<\rho_{\max}$.
+
+\subsection{Zero-Phase Differentiable Biquads (\texttt{ZP-DiffBiquad})}
+Given $x\in\mathbb{R}^L$ ($L=512$ at $f_s=360\,$Hz), naive zero-padding creates a step jump that rings low-frequency poles. We apply $C^0$-continuous symmetric-periodic reflection of length $P=L/2=256$:
+\begin{equation}
+x_{\mathrm{pad}} = \bigl[\,x_{P:1},\; x_{0:L-1},\; x_{L-2:L-1-P}\,\bigr]\in\mathbb{R}^{N_{\mathrm{fft}}},
+\label{eq:sympad}
+\end{equation}
+with $N_{\mathrm{fft}}=L+2P=1024$, joining periodic endpoints smoothly without discontinuity. Evaluating biquads on $\omega_m = 2\pi m/N_{\mathrm{fft}}$, forward-backward zero-phase filtering computes
+\begin{equation}
+H_{\mathrm{zp}}(e^{j\omega_m}) = g\!\prod_{k=1}^{K} \bigl|H_k(e^{j\omega_m})\bigr|^2 \ge 0,\;\; \angle H_{\mathrm{zp}}(e^{j\omega_m}) \equiv 0,
+\label{eq:hzp}
+\end{equation}
+and $y = \mathcal{F}^{-1}\{H_{\mathrm{zp}}\,\mathcal{F}\{x_{\mathrm{pad}}\}\}[P:P+L]$, $g=\mathrm{softplus}(\tilde{g})+10^{-4}$. Eq.~\eqref{eq:hzp} runs in $O(N_{\mathrm{fft}}\log N_{\mathrm{fft}})$ on GPU without phase-wrapping distortion. Across 50 random 4-biquad cascades ($\rho_{\max}=0.98$), \eqref{eq:hzp} matches recursive \texttt{scipy.signal.sosfiltfilt} (even padding) to $8.84\times 10^{-6}$ median relative error (mean $5.87\times 10^{-4}$), validating edge recursive deployment.
+
+\begin{table*}[t]
+\centering
+\caption{Protocol NV1 (Baseline Wander, 14{,}608 Held-Out Test Beats): Overall Performance, Latency (20\,s ECG Strip), and Stratified SSD.}
+\label{tab:nv1}
+\setlength{\tabcolsep}{3.8pt}
+\renewcommand{\arraystretch}{0.84}
+\scriptsize
+\begin{tabular}{@{}lrrrrrrrrrrr@{}}
+\toprule
+\textbf{Method} & \textbf{Params} & \textbf{GPU / CPU} & \textbf{SSD}$\downarrow$ & \textbf{MAD}$\downarrow$ & \textbf{PRD(\%)}$\downarrow$ & \textbf{CosSim}$\uparrow$ & \textbf{$\Delta$SNR}$\uparrow$ & \textbf{QRS(ms)}$\downarrow$ & \multicolumn{3}{c}{\textbf{Stratified SSD ($\alpha$ bins)}$\downarrow$} \\
+\cmidrule(l){10-12}
+ & & \textbf{(ms/20s)} & & & & & \textbf{(dB)} & & \textbf{0.2--0.6} & \textbf{0.6--1.0} & \textbf{1.5--2.0} \\
+\midrule
+FIR-ZP (101-tap) & 0 & -- / -- & 183.004 & 1.128 & 173.01 & 0.5292 & 2.55 & 3.55 & 22.779 & 78.563 & 379.525 \\
+Butterworth-Causal & 0 & -- / -- & 137.949 & 1.605 & 154.07 & 0.4595 & 2.86 & 10.05 & 42.616 & 74.796 & 255.902 \\
+Butterworth-ZP~\cite{gustafsson1996filtfilt} & 0 & -- / -- & 62.033 & 0.734 & 87.31 & 0.7601 & 8.87 & 3.48 & 25.489 & 39.252 & 107.737 \\
+\midrule
+Static-ZP-IIR (ablation) & 25 & 0.45 / 0.85 & 18.106 & 0.559 & 56.52 & 0.8315 & 11.35 & 3.63 & 8.468 & 11.590 & 30.109 \\
+Causal-APZ-IIR (ablation) & 8{,}878 & 1.00 / 1.71 & 24.460 & 0.658 & 68.29 & 0.7214 & 9.47 & 3.74 & 10.833 & 18.999 & 36.210 \\
+ZP-APZ-IIR (Stage 1 only) & 8{,}878 & 1.22 / 1.90 & 14.480 & 0.482 & 50.62 & 0.8476 & 12.46 & 3.39 & 5.674 & 9.987 & 23.283 \\
+\midrule
+DRNN~\cite{antczak2018drnn} & 25{,}537 & 0.54 / 6.42 & 18.972 & 0.662 & 57.87 & 0.7989 & 11.11 & 4.27 & 10.794 & 13.775 & 28.696 \\
+FCN-DAE~\cite{chiang2019fcndae} & 80{,}202 & 0.96 / 3.80 & 14.292 & 0.616 & 46.48 & 0.8783 & 12.75 & 5.33 & 11.786 & 12.286 & 17.675 \\
+DeepFilter~\cite{romero2021deepfilter} & 117{,}993 & 3.60 / 36.86 & 8.729 & 0.403 & 38.92 & 0.9116 & 14.60 & 3.56 & 4.629 & 6.171 & 13.455 \\
+UNet-1D & 417{,}817 & 1.47 / 7.42 & 7.772 & \textbf{0.388} & 36.09 & 0.9240 & 15.31 & 3.48 & 4.059 & 5.508 & 12.100 \\
+\midrule
+Causal-APZNet (ablation) & 25{,}207 & 3.35 / 10.80 & 7.975 & 0.393 & 35.11 & 0.9268 & 15.64 & \textbf{3.35} & 4.037 & 5.719 & 12.201 \\
+Matched-CNN (ablation) & 25{,}021 & 2.02 / 8.30 & 7.792 & 0.395 & 35.46 & 0.9252 & 15.54 & 3.36 & 3.933 & 5.468 & 12.204 \\
+\textbf{ZP-APZNet (Ours)} & \textbf{25{,}207} & \textbf{3.62 / 12.38} & \textbf{7.473} & 0.390 & \textbf{33.88} & \textbf{0.9309} & \textbf{16.01} & 3.36 & \textbf{3.666} & \textbf{5.259} & \textbf{11.703} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.77\textwidth]{fig4_pareto_stratified.pdf}
+\caption{(a) NV1 accuracy--complexity Pareto frontier showing \textbf{ZP-APZNet} dominating the low-parameter, low-SSD corner; (b) NV2 $\Delta\mathrm{SNR}$ improvement across BW, MA, EM, and Mixed artifacts.}
+\label{fig:pareto}
+\end{figure*}
+
+\subsection{ZP-APZNet Architecture and Auxiliary Supervision}
+While an adaptive zero-phase IIR cascade suppresses out-of-band BW and MA with zero lag, non-stationary EM overlaps the $1$--$30\,$Hz ECG band and varies within a beat. As shown in Fig.~\ref{fig:arch}, \textbf{ZP-APZNet} (25{,}207 parameters) couples three stages sharing one FFT:
+\begin{enumerate}
+\item \textbf{Spectral-Temporal Hyper-Controller ($\approx 3.5\text{k}$):} A 3-layer strided 1D-CNN encodes $\log(1+|X(e^{j\omega})|)$ plus four statistics (mean, std, peak-to-peak, $<1.5\,$Hz energy ratio) into $z\in\mathbb{R}^{32}$, predicting residual perturbations around quiescent biquads mapped via Lemma~\ref{lem:sc}.
+\item \textbf{Stage 1 (ZP-IIR Cascade) \& Stage 2 (ZP-Subband Bank):} Stage~1 applies $K=4$ cascaded zero-phase biquads (16th-order zero-phase IIR) for primary estimate $y_0=\mathcal{F}_{\mathrm{zp}}(x;\theta_{\mathrm{main}}(x))$. Stage~2 applies $M=8$ parallel adaptive zero-phase biquads (log-spaced $0.5$--$80\,$Hz, peak-normalized) yielding physical zero-phase subbands $U_1,\dots,U_8\in\mathbb{R}^L$.
+\item \textbf{Stage 3 (Dilated DW-GLU Gating, $\approx 16\text{k}$):} Given $[y_0, x-y_0, \tilde{U}_{1..8}]\in\mathbb{R}^{10\times L}$ (RMS-normalized $\tilde{U}_m$) modulated by FiLM($z$), four depthwise-separable GLU blocks ($C=28$, symmetric odd kernels $k\in\{3,9,15\}$ and $2\times$-dilated $k=15$ over $d\in\{1,2,4,8\}$ spanning the 512-sample beat) predict temporal gates $W_m[n]\in(-2,2)$ applied to \emph{un-normalized physical subbands} $U_m[n]$ plus residual $\Delta y[n]$:
+\begin{equation}
+\hat{y}[n] = y_0[n] + \sum_{m=1}^{M} W_m[n]\, U_m[n] + \Delta y[n].
+\label{eq:synth}
+\end{equation}
+\end{enumerate}
+To ensure Stage~1 learns standalone zero-phase pole-zero filters rather than offloading filtering to Stage~3, we add auxiliary supervision:
+\begin{equation}
+\mathcal{L}_{\mathrm{total}} = \mathcal{L}_{\mathrm{ECG}}(\hat{y}, y) + \lambda_{\mathrm{aux}}\,\mathcal{L}_{\mathrm{ECG}}(y_0, y), \quad \lambda_{\mathrm{aux}}=0.2,
+\label{eq:loss}
+\end{equation}
+with $\mathcal{L}_{\mathrm{ECG}}(\hat{y},y)=\mathrm{MSE}(\hat{y},y)+0.05\,\mathrm{MAD}(\hat{y},y)$~\cite{romero2021deepfilter}.
+
+% =====================================================================
+\section{Experimental Setup}
+\label{sec:exp}
+
+\begin{table*}[t]
+\centering
+\caption{Protocol NV2 (Multi-Artifact Benchmark): Held-Out Test Comparison Across BW, MA, EM, and Mixed (BW+MA+EM).}
+\label{tab:nv2}
+\setlength{\tabcolsep}{3.5pt}
+\renewcommand{\arraystretch}{0.84}
+\scriptsize
+\begin{tabular}{@{}lrrrrrrrrrrrrr@{}}
+\toprule
+\textbf{Method} & \textbf{Params} & \multicolumn{3}{c}{\textbf{BW}} & \multicolumn{3}{c}{\textbf{MA}} & \multicolumn{3}{c}{\textbf{EM}} & \multicolumn{3}{c}{\textbf{Mixed (BW+MA+EM)}} \\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}\cmidrule(lr){9-11}\cmidrule(lr){12-14}
+ & & \textbf{PRD}$\downarrow$ & \textbf{Cos}$\uparrow$ & \textbf{QRS}$\downarrow$ & \textbf{PRD}$\downarrow$ & \textbf{Cos}$\uparrow$ & \textbf{QRS}$\downarrow$ & \textbf{PRD}$\downarrow$ & \textbf{Cos}$\uparrow$ & \textbf{QRS}$\downarrow$ & \textbf{PRD}$\downarrow$ & \textbf{Cos}$\uparrow$ & \textbf{QRS}$\downarrow$ \\
+\midrule
+Butterworth-Causal & 0 & 154.07 & 0.4595 & 10.05 & 149.44 & 0.4687 & 10.36 & 193.82 & 0.3908 & 11.75 & 163.48 & 0.4415 & 10.63 \\
+Butterworth-ZP & 0 & 87.31 & 0.7601 & 3.48 & 125.18 & 0.6470 & 4.79 & 190.56 & 0.5119 & 5.20 & 140.81 & 0.6139 & 4.71 \\
+ZP-APZ-IIR (Stage 1) & 8{,}878 & 54.79 & 0.8335 & 3.59 & 63.52 & 0.7741 & 4.64 & 80.48 & 0.6413 & 4.07 & 72.60 & 0.7142 & 4.54 \\
+\midrule
+DRNN~\cite{antczak2018drnn} & 25{,}537 & 61.42 & 0.7739 & 4.52 & 63.33 & 0.7590 & 5.33 & 80.20 & 0.6364 & 6.16 & 68.42 & 0.7191 & 5.52 \\
+FCN-DAE~\cite{chiang2019fcndae} & 80{,}202 & 50.21 & 0.8606 & 5.44 & 52.29 & 0.8474 & 5.94 & 59.21 & 0.7989 & 6.58 & 55.80 & 0.8229 & 6.30 \\
+DeepFilter~\cite{romero2021deepfilter} & 117{,}993 & 42.32 & 0.8994 & 3.96 & 45.46 & 0.8849 & 4.64 & 55.52 & 0.8190 & 4.45 & 52.74 & 0.8392 & 4.59 \\
+UNet-1D & 417{,}817 & 38.69 & 0.9154 & 3.72 & \textbf{42.12} & \textbf{0.9008} & 4.39 & \textbf{46.18} & \textbf{0.8758} & \textbf{3.80} & \textbf{47.07} & \textbf{0.8700} & 4.41 \\
+\midrule
+Causal-APZNet & 25{,}207 & 38.28 & 0.9161 & 3.49 & 43.08 & 0.8946 & 4.38 & 51.17 & 0.8460 & 3.99 & 48.12 & 0.8635 & 4.34 \\
+Matched-CNN & 25{,}021 & 39.03 & 0.9136 & 3.60 & 43.34 & 0.8939 & 4.55 & 51.44 & 0.8452 & 4.02 & 48.69 & 0.8617 & 4.33 \\
+\textbf{ZP-APZNet (Ours)} & \textbf{25{,}207} & \textbf{37.76} & \textbf{0.9185} & \textbf{3.38} & 42.70 & 0.8968 & \textbf{4.32} & 50.89 & 0.8481 & 3.84 & 47.86 & 0.8651 & \textbf{4.24} \\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.71\textwidth]{fig2_pole_zero_interp.pdf}
+\caption{Physical interpretability of trained \textbf{ZP-APZNet} on held-out NV2 beats. \emph{Top:} Learned $z$-plane pole-zero clouds (300 beats) obey Lemma~\ref{lem:sc} ($|p|<0.98$), autonomously placing real poles along $\mathrm{Re}(z)\in[0.3,0.95]$ and a DC zero at $z=+1$. \emph{Bottom:} Adaptive $|H_{\mathrm{zp}}(e^{j\omega})|^2$ (mean $\pm 1\sigma$) deepens $<1\,$Hz cut under BW, sharpens $40$--$90\,$Hz roll-off under MA, and adapts transition gain under EM.}
+\label{fig:interp}
+\end{figure*}
+
+\textbf{Zero-Leakage Datasets:} Following~\cite{romero2021deepfilter,li2023descod}, we use all 105 PhysioNet QTDB recordings~\cite{laguna1997qtdb,goldberger2000physionet} (resampled $250\to 360\,$Hz via \texttt{resample\_poly}) and MIT-BIH NSTDB noise (\texttt{bw}, \texttt{ma}, \texttt{em}, $360\,$Hz)~\cite{moody1984nstdb}. We hold out the exact 14 test recordings of~\cite{romero2021deepfilter,li2023descod} ($14{,}608$ unseen beats, $L=512$) and split the remaining 91 recordings \emph{subject-disjointly} into 73 training ($68{,}456$ beats) and 18 validation ($18{,}326$ beats) recordings. Strictly, the first half ($325\text{k}$ samples) of each NSTDB channel is used for train/val and the second half exclusively for testing.
+
+\textbf{Protocols, Metrics, and Baselines:} Noise segments are peak-to-peak matched per beat and scaled by $\alpha\sim\mathcal{U}(0.2,2.0)$~\cite{romero2021deepfilter,li2023descod}. \textbf{NV1} evaluates BW denoising overall and across four strata $[0.2,0.6]$--$[1.5,2.0]$; \textbf{NV2} trains on equal BW, MA, EM, and Mixed (BW+MA+EM) mixtures and evaluates each unseen regime separately. Metrics are SSD (au), MAD (au), PRD (\%), CosSim, $\Delta\mathrm{SNR}$ (dB), and mean absolute \textbf{QRS R-peak shift} (ms, within $\pm 20$ samples of ground truth). All neural models train identically for 25 epochs (15 for 25p static IIR) via AdamW (cosine decay, batch 512, RTX~5070 Laptop GPU), selecting checkpoints solely by validation SSD. Alongside classical DSP and re-implemented published baselines---DRNN~\cite{antczak2018drnn} (25.5k), FCN-DAE~\cite{chiang2019fcndae} (80.2k), DeepFilter~\cite{romero2021deepfilter} (118.0k), and 1D U-Net (417.8k)---we evaluate a controlled ablation ladder: \texttt{Static-ZP-IIR} (25p), \texttt{Causal-APZ-IIR} vs.\ \texttt{ZP-APZ-IIR} (8.9k Stage~1), \texttt{Causal-APZNet} (25.2k causal twin), and \texttt{Matched-CNN} (25.0k pure-CNN sharing identical dilated DW-GLU blocks $d\in\{1,2,4,8\}$ and hyper-controller, without IIR layers).
+
+% =====================================================================
+\section{Results and Discussion}
+\label{sec:results}
+
+\subsection{NV1 Benchmark and Controlled Ablation Analysis}
+Table~\ref{tab:nv1} and Fig.~\ref{fig:pareto}(a) report NV1 performance across all 14{,}608 unseen test beats:
+
+\textbf{1) Zero-Phase vs.\ Causal Differentiable IIR:} Among 8{,}878-parameter pure-IIR models, \texttt{ZP-APZ-IIR} cuts SSD by \textbf{40.8\%} over \texttt{Causal-APZ-IIR} ($14.480$ vs.\ $24.460$), adds $+2.99$\,dB $\Delta\mathrm{SNR}$, and lifts CosSim from $0.7214$ to $0.8476$. Even 25p \texttt{Static-ZP-IIR} ($18.106$) beats 8.9k \texttt{Causal-APZ-IIR} and 25.5k \texttt{DRNN} ($18.972$), while 8.9k \texttt{ZP-APZ-IIR} beats $9\times$ larger \texttt{FCN-DAE} on MAD ($0.482$ vs.\ $0.616$) and QRS timing ($3.39$ vs.\ $5.33$\,ms). At full scale, \texttt{ZP-APZNet} beats its causal twin \texttt{Causal-APZNet} ($7.473$ vs.\ $7.975$ SSD, $33.88\%$ vs.\ $35.11\%$ PRD, $+0.37$\,dB).
+
+\textbf{2) Pole-Zero Inductive Bias:} Against parameter-matched \texttt{Matched-CNN} (25.0k, identical dilated DW-GLU backbone), \texttt{ZP-APZNet} lowers SSD by $4.1\%$ ($7.473$ vs.\ $7.792$), PRD by $1.58$\,pp, and gains $+0.47$\,dB $\Delta\mathrm{SNR}$, peaking at $-6.8\%$ SSD in $\alpha\in[0.2,0.6]$ ($3.666$ vs.\ $3.933$).
+
+\textbf{3) Pareto Dominance:} Across all four strata (including $[1.0,1.5]$: $7.997$ vs.\ $8.165$ UNet-1D, $9.264$ DeepFilter), \textbf{ZP-APZNet ranks \#1 overall} on SSD ($7.473$), PRD ($33.88\%$), CosSim ($0.9309$), and $\Delta\mathrm{SNR}$ ($16.01$\,dB), beating $4.7\times$ larger \texttt{DeepFilter} ($-14.4\%$ SSD, $+1.41$\,dB) and $16.6\times$ larger \texttt{UNet-1D} ($-3.8\%$ SSD, $+0.70$\,dB), at \textbf{3.62\,ms} GPU / \textbf{12.38\,ms} CPU per 20\,s strip ($3\times$ faster than DeepFilter on CPU; $\approx 190\times$--$1970\times$ faster than 1-/10-shot DeScoD-ECG~\cite{li2023descod}).
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.86\columnwidth]{fig3_waveforms_phase.pdf}
+\caption{Qualitative NV2 Mixed-noise ($\alpha=1.51$) denoising: (a) full beat; (b) zoomed QRS showing exact zero-phase alignment of \textbf{ZP-APZNet} vs.\ causal IIR lag.}
+\label{fig:wave}
+\end{figure}
+
+\subsection{NV2 Multi-Artifact Robustness and QRS Preservation}
+Table~\ref{tab:nv2} and Fig.~\ref{fig:pareto}(b) evaluate unseen BW, MA, EM, and Mixed noise. \textbf{ZP-APZNet} beats \texttt{DRNN}, \texttt{FCN-DAE}, \texttt{DeepFilter} ($4.7\times$ larger), \texttt{Matched-CNN}, and \texttt{Causal-APZNet} on PRD, CosSim, $\Delta\mathrm{SNR}$, and QRS timing across \emph{all four} regimes (Mixed $\Delta\mathrm{SNR}=10.94$\,dB vs.\ $10.06$\,dB DeepFilter, $10.79$\,dB Matched-CNN), achieving the \textbf{\#1 lowest QRS timing error among all 13 models} on BW ($3.38$\,ms), MA ($4.32$\,ms), and Mixed ($4.24$\,ms), beating 418k \texttt{UNet-1D} ($3.72$, $4.39$, $4.41$\,ms). While \texttt{UNet-1D} leads on heavy in-band EM, ZP-APZNet tracks it closely at $16.6\times$ lower cost. Fig.~\ref{fig:wave} confirms exact zero-phase QRS alignment versus causal Butterworth lag ($10.63$\,ms mean shift).
+
+\subsection{Empirical Stability Audit and \texorpdfstring{$z$}{z}-Plane Interpretability}
+Across all $14{,}608$ NV1 and $58{,}432$ NV2 test beats, ZP-APZNet produced \textbf{zero unstable poles}: $\max|p|=0.979681$ (NV1) and $0.978537$ (NV2), strictly below $\rho_{\max}=0.98$. Fig.~\ref{fig:interp} reveals its learned spectral physics: without frequency labels, Stage~1 places a DC zero at $z=+1$ with distinct positive real poles (unreachable by conjugate-only maps~\cite{nercessian2021biquads}) to cut $<1\,$Hz drift by $-15$\,dB, deepens $40$--$90\,$Hz stopband rejection under MA, and adapts transition gain under EM while preserving the $15$--$30\,$Hz QRS passband.
+
+% =====================================================================
+\section{Conclusion}
+\label{sec:conc}
+We proposed \textbf{ZP-APZNet}, a 25.2k-parameter stability-guaranteed zero-phase adaptive pole-zero differentiable IIR network for lightweight ECG denoising. Combining radius-contracted Schur-Cohn stability (Lemma~\ref{lem:sc}), $C^0$-continuous zero-phase biquads ($8.84\times 10^{-6}$ median equivalence to \texttt{sosfiltfilt}), and dilated multi-scale subband gating with Stage-1 auxiliary supervision, ZP-APZNet eliminates causal lag, outperforms $16.6\times$ larger 1D U-Net and $4.7\times$ larger DeepFilter on NV1, and provides $z$-plane interpretability at $3.6$\,ms GPU / $12.4$\,ms CPU per 20\,s strip. Future work targets fixed-point MCU deployment and multi-lead ECG/EEG.
+
+\clearpage
+\IEEEtriggeratref{10}
+\bibliographystyle{IEEEtran}
+\bibliography{refs}
+\end{document}
