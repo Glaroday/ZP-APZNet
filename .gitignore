@@ -15,6 +15,7 @@ paper/*.fls
 paper/*.fdb_latexmk
 paper/*.synctex.gz
 paper/main.pdf
+paper/SUBMISSION_KIT.md
 
 # Third-party Reference Papers (copyrighted; do not redistribute)
 references/
