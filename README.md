@@ -35,6 +35,23 @@ Strict **subject-disjoint** (73 train / 18 val / exact 14 Romero & DeScoD-ECG te
 | Matched-CNN (ablation) | 25,021 | 2.02 / 8.30 | 7.792 | 35.46 | 0.9252 | 15.54 | 3.36 |
 | **ZP-APZNet (Ours)** | **25,207** | **3.62 / 12.38** | **7.473** | **33.88** | **0.9309** | **16.01** | 3.36 |
 
+### 3-Seed Repeatability (Seeds `42, 123, 2026`) & Statistical Significance
+
+| Protocol / Model | Params | SSD (mean $\pm$ std) $\downarrow$ | PRD (%) $\downarrow$ | CosSim $\uparrow$ | $\Delta$SNR (dB) $\uparrow$ | QRS Shift (ms) $\downarrow$ |
+| :--- | ---: | :---: | :---: | :---: | :---: | :---: |
+| **NV1** `Causal-APZ-IIR` | 8,878 | $24.668 \pm 0.192$ | $68.66 \pm 0.33$ | $0.7217 \pm 0.0003$ | $9.44 \pm 0.03$ | $3.80 \pm 0.05$ |
+| **NV1** `ZP-APZ-IIR` | 8,878 | $14.519 \pm 0.051$ | $50.71 \pm 0.12$ | $0.8472 \pm 0.0005$ | $12.44 \pm 0.03$ | $3.40 \pm 0.01$ |
+| **NV1** `Causal-APZNet` | 25,207 | $7.849 \pm 0.153$ | $35.12 \pm 0.12$ | $0.9269 \pm 0.0007$ | $15.63 \pm 0.02$ | $3.39 \pm 0.03$ |
+| **NV1** `Matched-CNN` | 25,021 | $7.797 \pm 0.316$ | $35.22 \pm 0.70$ | $0.9263 \pm 0.0031$ | $15.61 \pm 0.20$ | $3.33 \pm 0.09$ |
+| **NV1** `UNet-1D` (16.6×) | 417,817 | **$7.425 \pm 0.322$** | $35.77 \pm 0.95$ | $0.9261 \pm 0.0034$ | $15.34 \pm 0.24$ | $3.51 \pm 0.04$ |
+| **NV1** **`ZP-APZNet` (Ours)** | **25,207** | $7.677 \pm 0.214$ | **$34.47 \pm 0.53$** | **$0.9293 \pm 0.0016$** | **$15.82 \pm 0.17$** | **$3.34 \pm 0.04$** |
+| **NV2 Mixed** `Causal-APZNet` | 25,207 | $14.088 \pm 0.139$ | $48.14 \pm 0.04$ | $0.8632 \pm 0.0006$ | $10.88 \pm 0.01$ | $4.30 \pm 0.05$ |
+| **NV2 Mixed** `Matched-CNN` | 25,021 | $13.995 \pm 0.578$ | $48.14 \pm 1.05$ | $0.8646 \pm 0.0051$ | $10.88 \pm 0.20$ | $4.30 \pm 0.11$ |
+| **NV2 Mixed** **`ZP-APZNet` (Ours)** | **25,207** | $14.055 \pm 0.202$ | **$47.61 \pm 0.28$** | **$0.8663 \pm 0.0013$** | **$10.98 \pm 0.05$** | **$4.30 \pm 0.11$** |
+
+- **Paired Wilcoxon signed-rank tests (14,608 NV1 test beats):** `ZP-APZNet` achieves $p < 10^{-10}$ against `Causal-APZNet` (62.2% beat win rate), `Matched-CNN` (65.1%), `UNet-1D` (66.3%), and `DeepFilter` (80.1%).
+- **3-seed empirical stability audit (219,120 held-out evaluations):** **0 unstable poles** ($\max |p| = 0.979705$ on NV1, $0.978537$ on NV2, strictly $< \rho_{\max}=0.98$).
+
 <p align="center">
   <img src="figures/fig2_pole_zero_interp.png" width="88%" alt="z-Plane Pole-Zero Interpretability"/>
 </p>
