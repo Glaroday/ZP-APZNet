@@ -194,7 +194,7 @@ Matched-CNN & 25{,}021 & 39.03 & 0.9136 & 3.60 & 43.34 & 0.8939 & 4.55 & 51.44 &
 
 \begin{figure*}[t]
 \centering
-\includegraphics[width=0.71\textwidth]{fig2_pole_zero_interp.pdf}
+\includegraphics[width=0.68\textwidth]{fig2_pole_zero_interp.pdf}
 \caption{Physical interpretability of trained \textbf{ZP-APZNet} on held-out NV2 beats. \emph{Top:} Learned $z$-plane pole-zero clouds (300 beats) obey Lemma~\ref{lem:sc} ($|p|<0.98$), autonomously placing real poles along $\mathrm{Re}(z)\in[0.3,0.95]$ and a DC zero at $z=+1$. \emph{Bottom:} Adaptive $|H_{\mathrm{zp}}(e^{j\omega})|^2$ (mean $\pm 1\sigma$) deepens $<1\,$Hz cut under BW, sharpens $40$--$90\,$Hz roll-off under MA, and adapts transition gain under EM.}
 \label{fig:interp}
 \end{figure*}
@@ -218,7 +218,7 @@ Table~\ref{tab:nv1} and Fig.~\ref{fig:pareto}(a) report seed-42 NV1 results (14{
 
 \begin{figure}[t]
 \centering
-\includegraphics[width=0.84\columnwidth]{fig3_waveforms_phase.pdf}
+\includegraphics[width=0.79\columnwidth]{fig3_waveforms_phase.pdf}
 \caption{Qualitative NV2 Mixed-noise ($\alpha=1.51$) denoising: (a) full beat; (b) zoomed QRS showing exact zero-phase alignment of \textbf{ZP-APZNet} vs.\ causal IIR lag.}
 \label{fig:wave}
 \end{figure}
@@ -233,6 +233,9 @@ Across $3\times 73{,}040 = 219{,}120$ held-out NV1/NV2 test evaluations over 3 s
 \section{Conclusion}
 \label{sec:conc}
 We proposed \textbf{ZP-APZNet}, a 25.2k-parameter stability-guaranteed zero-phase adaptive pole-zero differentiable IIR network. Combining radius-contracted Schur-Cohn stability (Lemma~\ref{lem:sc}), $C^0$-continuous zero-phase biquads ($8.84\times 10^{-6}$ median equivalence to \texttt{sosfiltfilt}), and dilated subband gating with Stage-1 supervision, it removes causal lag, beats $4.7\times$ larger DeepFilter on all metrics and $16.6\times$ larger 1D U-Net on 3-seed PRD, CosSim, $\Delta\mathrm{SNR}$, and QRS shift, with $z$-plane interpretability at $3.6$\,ms GPU / $12.4$\,ms CPU per 20\,s strip. Future work targets MCU deployment and multi-lead ECG/EEG.
+
+\section*{Acknowledgment}
+AI-assisted coding and English language editing tools were used during software prototyping and manuscript preparation; the author verified all derivations, experiments, and results.
 
 \clearpage
 \IEEEtriggeratref{10}
